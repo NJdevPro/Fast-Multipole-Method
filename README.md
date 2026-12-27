@@ -1,6 +1,7 @@
 # Blood demos
 
 Two programs written in Blood and compiled to WebAssembly.
+Created by Claude code.
 
 ## Run
 
