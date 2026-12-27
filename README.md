@@ -1,6 +1,9 @@
 # Blood demos
 
 Two programs written in Blood and compiled to WebAssembly.
+
+Try them here: https://njdevpro.github.io/Fast-Multipole-Method/
+
 Created by Claude code.
 
 ## Run
