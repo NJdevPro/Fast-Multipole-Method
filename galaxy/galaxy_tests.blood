@@ -1,0 +1,102 @@
+namespace galaxy
+
+struct Stars {
+    x: Vec<f64>
+    y: Vec<f64>
+    m: Vec<f64>
+}
+
+@overflow(wrap)
+fn next(mut state: u64) -> f64 {
+    state = state * 6364136223846793005 + 1442695040888963407
+    (state >> 11).to_f64() / 9007199254740992.0
+}
+
+/// Two clumps of very different density, so the tree has to adapt.
+fn stars(n: u64) -> Stars {
+    let seed: u64 = 7
+    let s = Stars { x: Vec.filled<f64>(n, 0.0), y: Vec.filled<f64>(n, 0.0), m: Vec.filled<f64>(n, 1.0 / n.to_f64()) }
+    for i in 0..n {
+        let radius = next(mut seed)
+        let angle = next(mut seed) * std.f64.TAU
+        let wide: f64 = if i % 3 == 0 { 0.1 } else { 1.0 }
+        let shift: f64 = if i % 3 == 0 { 1.4 } else { 0.0 }
+        s.x[i] = shift + wide * radius * std.f64.cos(angle)
+        s.y[i] = wide * radius * std.f64.sin(angle)
+    }
+    move s
+}
+
+fn error_at(n: u64, theta: f64, order: u64, soft: f64) -> f64 {
+    let s = stars(n)
+    let ax: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let ay: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let boxes: Vec<f64> = []
+    let _ = accelerate(s.x, s.y, s.m, mut ax.items.slice_mut(0, n), mut ay.items.slice_mut(0, n), soft, theta, order, mut boxes.items.slice_mut(0, 0))
+    force_error(s.x, s.y, s.m, ax, ay, soft, 1)
+}
+
+test "forces match a direct sum without softening" {
+    assert error_at(4000, 0.5, 10, 0.0) < 0.000002
+}
+
+// The far field ignores softening, which is what limits this case.
+test "softened forces stay within a fifth of a percent" {
+    assert error_at(4000, 0.5, 10, 0.002) < 0.002
+}
+
+/// Kinetic plus softened potential energy, summed over every pair.
+fn energy(s: Stars, vx: [f64], vy: [f64], soft: f64) -> f64 {
+    let n: u64 = s.x.len()
+    let total: f64 = 0.0
+    for i in 0..n {
+        total += 0.5 * s.m[i] * (vx[i] * vx[i] + vy[i] * vy[i])
+        for j in i + 1..n {
+            let dx = s.x[j] - s.x[i]
+            let dy = s.y[j] - s.y[i]
+            total += 0.5 * s.m[i] * s.m[j] * std.f64.ln(dx * dx + dy * dy + soft * soft)
+        }
+    }
+    total
+}
+
+test "leapfrog keeps the energy over 300 steps" {
+    let n: u64 = 1500
+    let soft = 0.01
+    let s = stars(n)
+    let vx: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let vy: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let ax: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let ay: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let boxes: Vec<f64> = []
+    let _ = accelerate(s.x, s.y, s.m, mut ax.items.slice_mut(0, n), mut ay.items.slice_mut(0, n), soft, 0.5, 8, mut boxes.items.slice_mut(0, 0))
+    let before = energy(s, vx, vy, soft)
+    let moving: f64 = 0.0
+    for _ in 0..300u64 {
+        let _ = leapfrog(mut s.x.items.slice_mut(0, n), mut s.y.items.slice_mut(0, n), mut vx.items.slice_mut(0, n), mut vy.items.slice_mut(0, n), mut ax.items.slice_mut(0, n), mut ay.items.slice_mut(0, n), s.m, 0.002, soft, 0.5, 8, mut boxes.items.slice_mut(0, 0))
+    }
+    for i in 0..n { moving += 0.5 * s.m[i] * (vx[i] * vx[i] + vy[i] * vy[i]) }
+    let drift = std.f64.max(energy(s, vx, vy, soft) - before, before - energy(s, vx, vy, soft))
+    dbg(drift)
+    dbg(moving)
+    assert drift < moving * 0.01
+}
+
+test "more terms give a smaller error" {
+    let coarse = error_at(3000, 0.6, 3, 0.0)
+    let medium = error_at(3000, 0.6, 7, 0.0)
+    let fine = error_at(3000, 0.6, 14, 0.0)
+    dbg(coarse)
+    dbg(medium)
+    dbg(fine)
+    assert medium < coarse * 0.2
+    assert fine < medium * 0.2
+}
+
+test "stars at the same point do not split forever" {
+    let n: u64 = 100
+    let x: Vec<f64> = Vec.filled<f64>(n, 0.25)
+    let y: Vec<f64> = Vec.filled<f64>(n, 0.5)
+    let tree = build(x, y)
+    assert tree.cells.len() < 100
+}

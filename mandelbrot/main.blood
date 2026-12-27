@@ -1,0 +1,40 @@
+namespace mandel
+
+/// Iterations before the point escapes, or `limit` if it stays bounded.
+pub fn escape(x0: f64, y0: f64, limit: u32) -> u32 {
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let n: u32 = 0
+    while n < limit && x * x + y * y <= 4.0 {
+        let next = x * x - y * y + x0
+        y = 2.0 * x * y + y0
+        x = next
+        n += 1
+    }
+    n
+}
+
+/// Fills one row of RGBA pixels. `step` is the width of one pixel in the plane.
+@export("mandel_row")
+pub fn row(mut px: [u8], cx: f64, y: f64, step: f64, limit: u32) {
+    let width: u64 = px.len / 4
+    for i: u64 in 0..width {
+        let x = cx + (i.to_f64() - width.to_f64() / 2.0) * step
+        let n = escape(x, y, limit)
+        let inside = n == limit
+        px[i * 4] = if inside { 0 } else { ((n * 9) % 256).to_u8() }
+        px[i * 4 + 1] = if inside { 0 } else { ((n * 4) % 256).to_u8() }
+        px[i * 4 + 2] = if inside { 0 } else { (80 + (n * 7) % 176).to_u8() }
+        px[i * 4 + 3] = 255
+    }
+}
+
+pub fn main() {}
+
+test "the origin never escapes" {
+    assert escape(0.0, 0.0, 100) == 100
+}
+
+test "a far point escapes at once" {
+    assert escape(2.0, 2.0, 100) == 1
+}

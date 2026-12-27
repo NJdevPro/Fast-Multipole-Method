@@ -1,0 +1,6 @@
+Package {
+    name: "galaxy"
+    version: "0.1.0"
+    entry: "galaxy.main"
+    ffi: Ffi { symbols: ["galaxy_*"] }
+}

@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blood Mandelbrot</title>
+<meta name="claude:search" content="A Mandelbrot fractal explorer whose pixel math is written in the Blood language and compiled to WebAssembly. Click the picture to zoom in, use the buttons to zoom out or reset, and pick the iteration limit.">
+<style>
+:root{color-scheme:light dark}
+body{font:15px/1.5 system-ui,sans-serif;max-width:900px;margin:0 auto;padding:16px}
+canvas{width:100%;height:auto;aspect-ratio:3/2;background:#000;cursor:zoom-in;display:block}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+button,select{font:inherit;padding:4px 12px}
+pre{overflow:auto;border:1px solid #8886;padding:10px}
+</style>
+</head>
+<body>
+<h1>Blood → WebAssembly</h1>
+<p>Every pixel is computed by Blood code. Click the picture to zoom in.</p>
+<canvas id="c" width="900" height="600" aria-label="Mandelbrot set"></canvas>
+<div class="bar">
+<button id="out">Zoom out</button><button id="reset">Reset</button>
+<label>Iterations <select id="it"><option>100</option><option selected>300</option><option>1000</option><option>3000</option></select></label>
+<span id="status" role="status">Loading…</span>
+</div>
+<details><summary>Blood source</summary><pre>namespace mandel
+
+/// Iterations before the point escapes, or `limit` if it stays bounded.
+pub fn escape(x0: f64, y0: f64, limit: u32) -&gt; u32 {
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let n: u32 = 0
+    while n &lt; limit &amp;&amp; x * x + y * y &lt;= 4.0 {
+        let next = x * x - y * y + x0
+        y = 2.0 * x * y + y0
+        x = next
+        n += 1
+    }
+    n
+}
+
+/// Fills one row of RGBA pixels. `step` is the width of one pixel in the plane.
+@export(&quot;mandel_row&quot;)
+pub fn row(mut px: [u8], cx: f64, y: f64, step: f64, limit: u32) {
+    let width: u64 = px.len / 4
+    for i: u64 in 0..width {
+        let x = cx + (i.to_f64() - width.to_f64() / 2.0) * step
+        let n = escape(x, y, limit)
+        let inside = n == limit
+        px[i * 4] = if inside { 0 } else { ((n * 9) % 256).to_u8() }
+        px[i * 4 + 1] = if inside { 0 } else { ((n * 4) % 256).to_u8() }
+        px[i * 4 + 2] = if inside { 0 } else { (80 + (n * 7) % 176).to_u8() }
+        px[i * 4 + 3] = 255
+    }
+}
+
+pub fn main() {}
+
+test &quot;the origin never escapes&quot; {
+    assert escape(0.0, 0.0, 100) == 100
+}
+
+test &quot;a far point escapes at once&quot; {
+    assert escape(2.0, 2.0, 100) == 1
+}
+</pre></details>
+<script>
+const WASM = "AGFzbQEAAAABJgdgAX8AYAAAYAJ/fwF/YAJ/fwBgAAF/YAN/f38AYAZ/f3x8fH8AAw0MAQICAwEEBQEBAwMGBAUBcAEBAQUDAQARBgkBfwFBgIDAAAsHXgYGbWVtb3J5AgARX193YXNtX2NhbGxfY3RvcnMAAAtibG9vZF9hbGxvYwACCmJsb29kX2ZyZWUAAxVfX2Jsb29kX2xhc3RfdHJhcF9wdHIABQptYW5kZWxfcm93AAsKtyAMAgALhQoFAn8CfgF/Bn4Ef0EAIQICQCABQYCAgIAESw0AIAFpQQFHDQAgAEEBIABBAUsbIgAgAUEQIAFBEEsbIgNqIgEgAEkNACABQQBIDQBCACADrSIEfSEFIABBD2pBcHEiBq0hBwJAAkACQAJAAkBBACkDgILAgAAiCEJ/IAZBEGoiA0EeIANnIgFrdkEBcSABQQF0a0E0aq2GgyIJUA0AIARCD3whCgNAAkAgCXqnQQJ0QaSAwIAAaigCACIBRQ0AQQAhAgNAAkAgASgCAEFwcSIAIANJDQAgCiABrSILfCAFgyIMIAd8IACtIAt8WA0FCyACQT5LDQEgAkEBaiECIAEoAhQiAQ0ACwsgCUJ/fCAJgyIJUEUNAAsLQQAhAkEAKAKcgMCAACINIQACQCANDQBCEEHAgsCAAK1CD3xC8P///x+DQcCCwIAAQRBJGyILQvD///8PVg0FIAunIQALIARBACgCoIDAgAAiAyAAIAMbIgGtfEIPfCAFgyIMIAd8IgsgAK0iBVgNAkEAIQIgC0Lw////D1YNBCALp0F/akEQdiIOPwAiD08NASALIQUMAgsgASgCECECAkAgASgCFCIDRQ0AIAMgAjYCEAsCQCACRQ0AIAIgAzYCFCAAIAFqIQAMAwsgAEEeIABnIgJrdkEBcSACQQF0a0E0aiICQQJ0QaSAwIAAaiADNgIAAkAgAw0AQQAgCEJ+IAKtiYM3A4CCwIAACyAAIAFqIQAMAgsgCyEFIA4gD2tBAWpAAEF/Rg0CCwJAIA0NAEEAIAA2ApiAwIAACwJAIANFDQAgAygCECECAkAgAygCFCINRQ0AIA0gAjYCEAsCQCACRQ0AIAIgDTYCFAwBCyAAIANrIgJBHiACZyICa3ZBAXEgAkEBdGtBNGoiAkECdEGkgMCAAGogDTYCACANDQBBAEEAKQOAgsCAAEJ+IAKtiYM3A4CCwIAAC0EAIAWnIgA2ApyAwIAAQQBBADYCoIDAgAALIAynIgJBcGoiDSABIA0gAWsiDkEfSyIQGyIPIAYgAmoiAyAAIAAgA2siBkEfSxsgD2tBAUEDIBAbcjYCAAJAAkAgDkEQRw0AIA9BADYCDCANQcyCyZEENgIMIA1BBDYCAAwBCyANQcyCyZEENgIMIA5BIEkNACABQQA2AgwgASAOQQJyNgIAIAJBbGogDjYCACABIA5BHiAOZyIPa3ZBAXEgD0EBdGtBNGoiD0ECdEGkgMCAAGoiECgCACIONgIUIAFBADYCECAQIAE2AgACQCAORQ0AIA4gATYCEAtBAEEAKQOAgsCAAEIBIA+thoQ3A4CCwIAAAkBBACgCnIDAgAAgDUcNAEEAIAE2AqCAwIAADAELIA0gDSgCAEF9cSABRUEBdHI2AgALAkAgBkEgSQ0AIANBADYCDCADIAZBAnI2AgAgAEF8aiAGNgIAIAMgBkEeIAZnIgFrdkEBcSABQQF0a0E0aiINQQJ0QaSAwIAAaiIGKAIAIgE2AhQgA0EANgIQIAYgAzYCAAJAIAFFDQAgASADNgIQC0EAQQApA4CCwIAAQgEgDa2GhDcDgILAgAACQEEAKAKcgMCAACAARw0AQQAgAzYCoIDAgAAgAg8LIAAgACgCAEF9cSADRUEBdHI2AgAgAg8LAkBBACgCnIDAgAAgAEcNAEEAQQA2AqCAwIAAIAIPCyAAIAAoAgBBAnI2AgALIAILDAAgACABEIGAgIAAC6sFAQZ/AkAgAEUNAAJAAkAgAEEgSQ0AIABBD3ENAEEAKAKcgMCAACICIABNDQAgAEFwaiIDQQAoApiAwIAAIgRJDQAgAygCDEHMgsmRBEcNAEEgIQUgAyEGAkAgAygCACIHQQRHDQAgAyAETQ0BIABBYGoiBigCACEHQTAhBQsgBkUNACAHQXBxIgAgAiAGa0sNACAHQQ1xQQFHDQAgACAFSQ0AIANBADYCDCADQQA2AgAgBkEANgIAAkAgB0ECcQ0AIAYgBkF8aigCACIFayIGKAIQIQMCQCAGKAIUIgdFDQAgByADNgIQCwJAAkAgA0UNACADIAc2AhQMAQsgBUEeIAVnIgNrdkEBcSADQQF0a0E0aiIDQQJ0QaSAwIAAaiAHNgIAIAcNAEEAQQApA4CCwIAAQn4gA62JgzcDgILAgAALIAUgAGohAAsCQCAAIAZqIgNBACgCnIDAgABPDQAgAygCACIFQQFxDQAgAygCECEHAkAgAygCFCIDRQ0AIAMgBzYCEAsgBUFwcSEFAkACQCAHRQ0AIAcgAzYCFAwBCyAFQR4gBWciB2t2QQFxIAdBAXRrQTRqIgdBAnRBpIDAgABqIAM2AgAgAw0AQQBBACkDgILAgABCfiAHrYmDNwOAgsCAAAsgBSAAaiIAIAZqIQMLIAZBADYCDCAGIABBAnI2AgAgA0F8aiAANgIAIAYgAEEeIABnIgdrdkEBcSAHQQF0a0E0aiIHQQJ0QaSAwIAAaiIFKAIAIgA2AhQgBkEANgIQIAUgBjYCAAJAIABFDQAgACAGNgIQC0EAQQApA4CCwIAAQgEgB62GhDcDgILAgABBACgCnIDAgAAgA0cNAUEAIAY2AqCAwIAADwsQhICAgAAACyADIAMoAgBBfXEgBkVBAXRyNgIACwsJABCIgICAAAALCABBiILAgAALNgBBACAANgKIgsCAAEEAIAI2AoyCwIAAQQAgATYCkILAgABBAEEANgKUgsCAABCHgICAAAAAC1wBAn9BAEIANwOggsCAAEEAQgA3A6iCwIAAQQBBADoAsILAgABBACgCmILAgAAhAEEAQQA2ApiCwIAAAkAgAEUNAEEAKAK0gsCAACIBRQ0AIAAgARGAgICAAAALC6UBAQV/QQAhAEEAKAKMgMCAAEGMgMCAAGoiAS0AACECQQAoApCAwIAAIQMCQAJAIAJBAUcNACABKAAAQYGEyQFGDQELA0AgASAAaiECIABBAWoiBCEAIAItAAANAAtBAEETNgKIgsCAAEEAIAM2AoyCwIAAQQAgATYCkILAgABBACAEQX9qNgKUgsCAABCHgICAAAAAC0ETIAEoAAQgAxCGgICAAAALDwBBASAAIAEQhoCAgAAACw8AQQkgACABEIaAgIAAAAuCDgkCfgF8AX4CfAF/A3wBfgJ/CnsCQAJAAkAgAUEASA0AIACtIAGtIgZ8QoCAgIAQWg0AAkACQCAADQAgAQ0BCyABQQRJDQMgBkICiCEHIAVFDQIgB7pEAAAAAAAA4D+iIQhCACEJA0AgCSIGQgF8IQkgBrogCKEgBKIgAqAhCkQAAAAAAAAAACELQQAhDEEAIQFEAAAAAAAAAAAhDQJAAkACQANAIAsgC6IiDiANIA2iIg+gRAAAAAAAABBAZUUNASAMQQdqIQwgCyALoCANoiADoCENIAogDiAPoaAhCyAFIAFBAWoiAUcNAAsgBkIChiEGDAELIAZCAoYhBiAFIAFGDQACQCABrUIJfiIQQiCIpw0AIAAgBqciEWoiEiAQpzoAACASQQFqIAFBAnQ6AAAgDCAMQbABbkGwAWxrQdAAaiEBDAILQf6w5tMGQSkQiYCAgAAAC0EAIQEgACAGpyIRakEAOwAACyAAIBFqIgxBA2pB/wE6AAAgDEECaiABOgAAIAkgB1INAAwECwtB/rDm0wZBfxCKgICAAAALQf6w5tMGQX8QioCAgAAAC0IAIRACQCABQcABSQ0AIAAgB0J/fCIJp0ECdCIBaiAASQ0AIABBAWoiDCABaiAMSQ0AIABBAmoiDCABaiAMSQ0AIABBA2oiDCABaiAMSQ0AIAlC/////wNWDQD9DAwAAAANAAAADgAAAA8AAAAhE/0MCAAAAAkAAAAKAAAACwAAACEU/QwEAAAABQAAAAYAAAAHAAAAIRX9DAAAAAABAAAAAgAAAAMAAAAhFiAHQvD///8DgyIQIQkDQCAAIBZBAv2rASIX/RsAakEAOgAAIAAgF/0MAQAAAAEAAAABAAAAAQAAACIY/VAiGf0bAGpBADoAACAAIBf9GwFqQQA6AAAgACAZ/RsBakEAOgAAIAAgF/0bAmpBADoAACAAIBn9GwJqQQA6AAAgACAX/RsDakEAOgAAIAAgGf0bA2pBADoAACAAIBVBAv2rASIZ/RsAakEAOgAAIAAgGSAY/VAiGv0bAGpBADoAACAAIBn9GwFqQQA6AAAgACAa/RsBakEAOgAAIAAgGf0bAmpBADoAACAAIBr9GwJqQQA6AAAgACAZ/RsDakEAOgAAIAAgGv0bA2pBADoAACAAIBRBAv2rASIa/RsAakEAOgAAIAAgGiAY/VAiG/0bAGpBADoAACAAIBr9GwFqQQA6AAAgACAb/RsBakEAOgAAIAAgGv0bAmpBADoAACAAIBv9GwJqQQA6AAAgACAa/RsDakEAOgAAIAAgG/0bA2pBADoAACAAIBNBAv2rASIb/RsAakEAOgAAIAAgGyAY/VAiGP0bAGpBADoAACAAIBv9GwFqQQA6AAAgACAY/RsBakEAOgAAIAAgG/0bAmpBADoAACAAIBj9GwJqQQA6AAAgACAb/RsDakEAOgAAIAAgGP0bA2pBADoAACAAIBf9DAIAAAACAAAAAgAAAAIAAAAiGP1QIhz9GwBqQQA6AAAgACAc/RsBakEAOgAAIAAgHP0bAmpBADoAACAAIBz9GwNqQQA6AAAgACAZIBj9UCIc/RsAakEAOgAAIAAgHP0bAWpBADoAACAAIBz9GwJqQQA6AAAgACAc/RsDakEAOgAAIAAgGiAY/VAiHP0bAGpBADoAACAAIBz9GwFqQQA6AAAgACAc/RsCakEAOgAAIAAgHP0bA2pBADoAACAAIBsgGP1QIhj9GwBqQQA6AAAgACAY/RsBakEAOgAAIAAgGP0bAmpBADoAACAAIBj9GwNqQQA6AAAgACAX/QwDAAAAAwAAAAMAAAADAAAAIhj9UCIX/RsAakH/AToAACAAIBf9GwFqQf8BOgAAIAAgF/0bAmpB/wE6AAAgACAX/RsDakH/AToAACAAIBkgGP1QIhf9GwBqQf8BOgAAIAAgF/0bAWpB/wE6AAAgACAX/RsCakH/AToAACAAIBf9GwNqQf8BOgAAIAAgGiAY/VAiF/0bAGpB/wE6AAAgACAX/RsBakH/AToAACAAIBf9GwJqQf8BOgAAIAAgF/0bA2pB/wE6AAAgACAbIBj9UCIX/RsAakH/AToAACAAIBf9GwFqQf8BOgAAIAAgF/0bAmpB/wE6AAAgACAX/RsDakH/AToAACAW/QwQAAAAEAAAABAAAAAQAAAAIhf9rgEhFiAVIBf9rgEhFSAUIBf9rgEhFCATIBf9rgEhEyAJQnB8IglCAFINAAsgByAQUQ0BCyAQQgGEIQkCQCAGQgSDUA0AIAAgEKdBAnRqQYCAgHg2AAAgCSEQCyAHIAlRDQAgByAQfSEJIAAgEKdBAnRqIQEDQCABQoCAgPiPgICAfzcAACABQQhqIQEgCUJ+fCIJUEUNAAsLCwsdAQBBgIDAAAsUPHN0ZC5ydD4AAAAA9P///wAAAAA=";
+const canvas = document.getElementById("c"), ctx = canvas.getContext("2d");
+const status = document.getElementById("status"), it = document.getElementById("it");
+const W = canvas.width, H = canvas.height;
+const home = () => ({cx: -0.6, cy: 0, step: 3.6 / W});
+let view = home(), wasm, ptr;
+
+function draw() {
+  const start = performance.now(), image = ctx.createImageData(W, H), limit = Number(it.value);
+  for (let row = 0; row < H; row++) {
+    wasm.mandel_row(ptr, W * 4, view.cx, view.cy + (row - H / 2) * view.step, view.step, limit);
+    image.data.set(new Uint8Array(wasm.memory.buffer, ptr, W * 4), row * W * 4);
+  }
+  ctx.putImageData(image, 0, 0);
+  status.textContent = `Drawn in ${Math.round(performance.now() - start)} ms, zoom ×${Math.round(3.6 / W / view.step)}`;
+}
+
+canvas.addEventListener("click", e => {
+  if (!wasm) return;
+  const r = canvas.getBoundingClientRect();
+  view.cx += ((e.clientX - r.left) / r.width - 0.5) * W * view.step;
+  view.cy += ((e.clientY - r.top) / r.height - 0.5) * H * view.step;
+  view.step /= 3;
+  draw();
+});
+document.getElementById("out").onclick = () => { if (wasm) { view.step *= 3; draw(); } };
+document.getElementById("reset").onclick = () => { if (wasm) { view = home(); draw(); } };
+it.onchange = () => { if (wasm) draw(); };
+
+(async () => {
+  try {
+    const bytes = Uint8Array.from(atob(WASM), ch => ch.charCodeAt(0));
+    const { instance } = await WebAssembly.instantiate(bytes, {});
+    const e = instance.exports;
+    e.__wasm_call_ctors();
+    ptr = e.blood_alloc(W * 4, 16) >>> 0;
+    if (!ptr) throw new Error("out of memory");
+    wasm = e;
+    draw();
+  } catch (err) {
+    status.textContent = "WebAssembly could not start: " + err.message;
+  }
+})();
+</script>
+</body>
+</html>

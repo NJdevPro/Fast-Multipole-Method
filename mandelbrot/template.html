@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blood Mandelbrot</title>
+<meta name="claude:search" content="A Mandelbrot fractal explorer whose pixel math is written in the Blood language and compiled to WebAssembly. Click the picture to zoom in, use the buttons to zoom out or reset, and pick the iteration limit.">
+<style>
+:root{color-scheme:light dark}
+body{font:15px/1.5 system-ui,sans-serif;max-width:900px;margin:0 auto;padding:16px}
+canvas{width:100%;height:auto;aspect-ratio:3/2;background:#000;cursor:zoom-in;display:block}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+button,select{font:inherit;padding:4px 12px}
+pre{overflow:auto;border:1px solid #8886;padding:10px}
+</style>
+</head>
+<body>
+<h1>Blood → WebAssembly</h1>
+<p>Every pixel is computed by Blood code. Click the picture to zoom in.</p>
+<canvas id="c" width="900" height="600" aria-label="Mandelbrot set"></canvas>
+<div class="bar">
+<button id="out">Zoom out</button><button id="reset">Reset</button>
+<label>Iterations <select id="it"><option>100</option><option selected>300</option><option>1000</option><option>3000</option></select></label>
+<span id="status" role="status">Loading…</span>
+</div>
+<details><summary>Blood source</summary><pre>__SOURCE__</pre></details>
+<script>
+const WASM = "__WASM__";
+const canvas = document.getElementById("c"), ctx = canvas.getContext("2d");
+const status = document.getElementById("status"), it = document.getElementById("it");
+const W = canvas.width, H = canvas.height;
+const home = () => ({cx: -0.6, cy: 0, step: 3.6 / W});
+let view = home(), wasm, ptr;
+
+function draw() {
+  const start = performance.now(), image = ctx.createImageData(W, H), limit = Number(it.value);
+  for (let row = 0; row < H; row++) {
+    wasm.mandel_row(ptr, W * 4, view.cx, view.cy + (row - H / 2) * view.step, view.step, limit);
+    image.data.set(new Uint8Array(wasm.memory.buffer, ptr, W * 4), row * W * 4);
+  }
+  ctx.putImageData(image, 0, 0);
+  status.textContent = `Drawn in ${Math.round(performance.now() - start)} ms, zoom ×${Math.round(3.6 / W / view.step)}`;
+}
+
+canvas.addEventListener("click", e => {
+  if (!wasm) return;
+  const r = canvas.getBoundingClientRect();
+  view.cx += ((e.clientX - r.left) / r.width - 0.5) * W * view.step;
+  view.cy += ((e.clientY - r.top) / r.height - 0.5) * H * view.step;
+  view.step /= 3;
+  draw();
+});
+document.getElementById("out").onclick = () => { if (wasm) { view.step *= 3; draw(); } };
+document.getElementById("reset").onclick = () => { if (wasm) { view = home(); draw(); } };
+it.onchange = () => { if (wasm) draw(); };
+
+(async () => {
+  try {
+    const bytes = Uint8Array.from(atob(WASM), ch => ch.charCodeAt(0));
+    const { instance } = await WebAssembly.instantiate(bytes, {});
+    const e = instance.exports;
+    e.__wasm_call_ctors();
+    ptr = e.blood_alloc(W * 4, 16) >>> 0;
+    if (!ptr) throw new Error("out of memory");
+    wasm = e;
+    draw();
+  } catch (err) {
+    status.textContent = "WebAssembly could not start: " + err.message;
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blood FMM Galaxies</title>
+<meta name="claude:search" content="A 2D gravity simulation of thousands of stars using the Fast Multipole Method, written in the Blood language and compiled to WebAssembly. Watch galaxies collide, zoom and pan, show the adaptive quadtree and compare the forces with a direct sum.">
+<style>
+:root{color-scheme:dark}
+body{margin:0 auto;padding:14px;max-width:900px;font:15px/1.5 system-ui,sans-serif;background:#0b0d14;color:#dfe3f0}
+h1{font-size:1.35rem;margin:0 0 8px}
+canvas{display:block;width:100%;aspect-ratio:1;max-height:82vh;object-fit:contain;background:#000;cursor:grab;touch-action:none}
+.bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:10px 0}
+button,select{font:inherit;padding:3px 10px}
+#stats{font-variant-numeric:tabular-nums;color:#aab2cc;min-height:4.5em;white-space:pre-line}
+pre{overflow:auto;border:1px solid #8886;padding:10px;font-size:12px}
+</style>
+</head>
+<body>
+<h1>2D gravity with the Fast Multipole Method</h1>
+<canvas id="c" width="900" height="900" aria-label="Simulated stars"></canvas>
+<div class="bar">
+<button id="play">Pause</button><button id="restart">Restart</button>
+<label>Scene <select id="scene"><option value="collision">Two galaxies</option><option value="disk">Single disk</option><option value="collapse">Collapse</option></select></label>
+<label>Stars <select id="count"><option value="5000">5,000</option><option value="10000" selected>10,000</option><option value="20000">20,000</option></select></label>
+<label>Accuracy <select id="acc"><option value="0">Fast</option><option value="1" selected>Normal</option><option value="2">Precise</option></select></label>
+<label><input type="checkbox" id="tree"> Show quadtree</label>
+<button id="check">Check against direct sum</button>
+</div>
+<div id="stats">Loading…</div>
+<div id="error" role="status"></div>
+<p>Scroll to zoom, drag to move, double-click to recentre. This is two-dimensional gravity: the pull between two stars falls off as 1/r, not 1/r².</p>
+<details><summary>Blood source (solver)</summary><pre>__SOURCE__</pre></details>
+<script>
+const WASM = "__WASM__";
+const $ = id => document.getElementById(id);
+const canvas = $("c"), ctx = canvas.getContext("2d");
+const SIZE = canvas.width, SOFT = 0.002, DT = 0.006;
+const LEVELS = [{order: 4, theta: 0.7}, {order: 8, theta: 0.55}, {order: 12, theta: 0.45}];
+const NAMES = ["x", "y", "vx", "vy", "ax", "ay", "m"];
+const image = ctx.createImageData(SIZE, SIZE);
+const pixels = new Uint32Array(image.data.buffer);
+let wasm, n = 0, ptr = {}, sizes = [], colour, running = true, time = 0, stepMs = 0;
+let cam = {x: 0, y: 0, scale: SIZE / 3.2};
+
+function random(seed) {
+  return () => {
+    seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// In 2D gravity a ring of radius r only feels the mass inside it (M/r),
+// so the circular speed is sqrt(M inside r).
+function disk(s, rnd, from, count, o) {
+  const radii = Array.from({length: count}, () => o.radius * Math.pow(rnd(), o.profile)).sort((a, b) => a - b);
+  for (let k = 0; k < count; k++) {
+    const i = from + k, r = radii[k], a = rnd() * 2 * Math.PI;
+    const v = o.spin * Math.sqrt(k * s.m[i]);
+    const jitter = () => (rnd() - 0.5) * o.noise;
+    s.x[i] = o.x + r * Math.cos(a);
+    s.y[i] = o.y + r * Math.sin(a);
+    s.vx[i] = o.vx - v * Math.sin(a) + jitter();
+    s.vy[i] = o.vy + v * Math.cos(a) + jitter();
+    colour[i] = o.colour;
+  }
+}
+
+function initial(s, scene) {
+  const rnd = random(12345);
+  s.m.fill(1 / n);
+  const blue = [60, 100, 200], orange = [200, 110, 50];
+  if (scene === "disk") {
+    disk(s, rnd, 0, n, {x: 0, y: 0, vx: 0, vy: 0, radius: 1.1, profile: 0.7, spin: 1, noise: 0.12, colour: blue});
+  } else if (scene === "collapse") {
+    disk(s, rnd, 0, n, {x: 0, y: 0, vx: 0, vy: 0, radius: 1.2, profile: 0.5, spin: 0.35, noise: 0.1, colour: blue});
+  } else {
+    const a = Math.round(n * 0.6), b = n - a;
+    disk(s, rnd, 0, a, {x: -0.55, y: -0.2, vx: 0.2, vy: 0, radius: 0.55, profile: 0.7, spin: 1, noise: 0.05, colour: blue});
+    disk(s, rnd, a, b, {x: 0.825, y: 0.3, vx: -0.3, vy: 0, radius: 0.4, profile: 0.7, spin: 1, noise: 0.05, colour: orange});
+  }
+}
+
+// Memory can grow during a call, so views are made again after every call.
+const view = (p, len) => new Float64Array(wasm.memory.buffer, p, len);
+const views = () => Object.fromEntries(NAMES.map(k => [k, view(ptr[k], n)]));
+function alloc(len) {
+  const p = wasm.blood_alloc(len * 8, 16) >>> 0;
+  if (!p) throw new Error("out of memory");
+  sizes.push([p, len * 8]);
+  return p;
+}
+const forceArgs = () => { const l = LEVELS[$("acc").value]; return [SOFT, l.theta, l.order, ptr.stats, 5, ptr.boxes, 3 * n]; };
+const pair = k => [ptr[k], n];
+
+function restart() {
+  for (const [p, bytes] of sizes) wasm.blood_free(p, bytes);
+  sizes = [];
+  n = Number($("count").value);
+  colour = new Array(n);
+  for (const k of NAMES) ptr[k] = alloc(n);
+  ptr.stats = alloc(5);
+  ptr.boxes = alloc(3 * n);
+  view(ptr.boxes, 3 * n).fill(0);
+  initial(views(), $("scene").value);
+  wasm.galaxy_accel(...pair("x"), ...pair("y"), ...pair("m"), ...pair("ax"), ...pair("ay"), ...forceArgs());
+  time = 0; stepMs = 0;
+  pixels.fill(0xff000000);
+  $("error").textContent = "";
+  draw(); report();
+}
+
+function step() {
+  const start = performance.now();
+  wasm.galaxy_step(...NAMES.slice(0, 6).flatMap(pair), ...pair("m"), DT, ...forceArgs());
+  const took = performance.now() - start;
+  stepMs = stepMs ? stepMs * 0.9 + took * 0.1 : took;
+  time += DT;
+}
+
+function draw() {
+  for (let i = 0; i < pixels.length; i++) pixels[i] = ((pixels[i] >>> 1) & 0x7f7f7f) | 0xff000000;
+  const d = image.data, x = view(ptr.x, n), y = view(ptr.y, n);
+  for (let i = 0; i < n; i++) {
+    const px = Math.round((x[i] - cam.x) * cam.scale + SIZE / 2);
+    const py = Math.round((y[i] - cam.y) * cam.scale + SIZE / 2);
+    if (px < 0 || py < 0 || px >= SIZE - 1 || py >= SIZE - 1) continue;
+    const c = colour[i];
+    for (const [o, w] of [[0, 1], [4, 0.4], [SIZE * 4, 0.4]]) {
+      const at = (py * SIZE + px) * 4 + o;
+      d[at] += c[0] * w; d[at + 1] += c[1] * w; d[at + 2] += c[2] * w;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+  if ($("tree").checked) {
+    const count = view(ptr.stats, 5)[1], b = view(ptr.boxes, 3 * n);
+    ctx.strokeStyle = "rgba(90,220,140,0.45)";
+    ctx.beginPath();
+    for (let i = 0; i < Math.min(count, n); i++) {
+      const h = b[i * 3 + 2] * cam.scale;
+      ctx.rect((b[i * 3] - cam.x) * cam.scale + SIZE / 2 - h, (b[i * 3 + 1] - cam.y) * cam.scale + SIZE / 2 - h, 2 * h, 2 * h);
+    }
+    ctx.stroke();
+  }
+}
+
+function report() {
+  const [cells, leaves, depth, m2l, direct] = view(ptr.stats, 5);
+  const all = n * (n - 1) / 2, f = v => Math.round(v).toLocaleString("en-US");
+  $("stats").textContent =
+    `${f(n)} stars · time ${time.toFixed(2)}` + (stepMs ? ` · ${stepMs.toFixed(1)} ms per step` : "") + "\n" +
+    `${f(cells)} cells, ${f(leaves)} leaves, depth ${depth} · ${f(m2l)} cell-to-cell translations\n` +
+    `${f(direct)} direct star pairs, against ${f(all)} for a full direct sum (${(all / direct).toFixed(0)}× fewer)`;
+}
+
+function check() {
+  const stride = Math.floor(n / 500);
+  const e = wasm.galaxy_error(...pair("x"), ...pair("y"), ...pair("m"), ...pair("ax"), ...pair("ay"), SOFT, stride);
+  $("error").textContent = `Force error against a direct sum: ${(e * 100).toPrecision(2)}% (RMS over ${Math.ceil(n / stride)} stars, at time ${time.toFixed(2)}).`;
+}
+
+let dirty = false, frames = 0, broken = false;
+function fail(err) { broken = true; $("stats").textContent = "The simulation stopped: " + err.message; }
+function frame() {
+  if (broken) return;
+  try {
+    if (running) { step(); draw(); if (++frames % 10 === 0) report(); }
+    else if (dirty) draw();
+    dirty = false;
+  } catch (err) { fail(err); return; }
+  requestAnimationFrame(frame);
+}
+
+const redraw = () => { pixels.fill(0xff000000); dirty = true; };
+$("play").onclick = () => { running = !running; $("play").textContent = running ? "Pause" : "Play"; if (wasm) report(); };
+$("check").onclick = () => { if (wasm) check(); };
+for (const id of ["restart", "scene", "count"]) $(id).addEventListener(id === "restart" ? "click" : "change", () => { if (wasm) restart(); });
+$("acc").onchange = () => { $("error").textContent = ""; };
+$("tree").onchange = redraw;
+canvas.addEventListener("wheel", e => { e.preventDefault(); cam.scale *= Math.exp(-e.deltaY * 0.0015); redraw(); }, {passive: false});
+canvas.addEventListener("pointerdown", e => canvas.setPointerCapture(e.pointerId));
+canvas.addEventListener("pointermove", e => {
+  if (!e.buttons) return;
+  const k = SIZE / Math.min(canvas.clientWidth, canvas.clientHeight) / cam.scale;
+  cam.x -= e.movementX * k; cam.y -= e.movementY * k; redraw();
+});
+canvas.addEventListener("dblclick", () => { cam = {x: 0, y: 0, scale: SIZE / 3.2}; redraw(); });
+
+const settings = () => ({scene: $("scene").value, count: $("count").value, acc: $("acc").value, tree: $("tree").checked});
+window.claude?.hot?.snapshot(settings);
+async function boot(saved) {
+  try {
+    for (const k of ["scene", "count", "acc"]) if (saved?.[k]) $(k).value = saved[k];
+    $("tree").checked = !!saved?.tree;
+    const bytes = Uint8Array.from(atob(WASM), ch => ch.charCodeAt(0));
+    const { instance } = await WebAssembly.instantiate(bytes, {});
+    instance.exports.__wasm_call_ctors();
+    wasm = instance.exports;
+    restart();
+    requestAnimationFrame(frame);
+  } catch (err) { fail(err); }
+}
+window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.hot?.data);
+</script>
+</body>
+</html>

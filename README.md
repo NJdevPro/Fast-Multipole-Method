@@ -1,7 +1,28 @@
-# Fast-Multipole-Method
-A 2D gravity simulation that runs in the browser, written in BLOOD
+# Blood demos
 
-There is also a Mandelbrot set viz.
+Two programs written in Blood and compiled to WebAssembly.
 
-This is just a vibe coded test written in that new programming language.
-It should be easy to read if you know Rust.
+## Run
+
+Extract the whole zip, then double-click `index.html`. Nothing to install, no network needed.
+
+## Contents
+
+| File or folder | What it is |
+|---|---|
+| `fmm-galaxies.html` | 2D gravity (force falls off as 1/r), Fast Multipole Method |
+| `mandelbrot.html` | Mandelbrot explorer |
+| `galaxy/`, `mandelbrot/` | Blood source, tests and page template for each |
+| `build.py` | Rebuilds both HTML pages from the source |
+
+## Change and rebuild (optional)
+
+You need Blood (built here with 0.0.25), Python 3 and LLVM (Clang and `wasm-ld`).
+
+    cd galaxy
+    blood test
+    cd ..
+    python build.py
+
+Running the pages has been tested in Chrome on Linux. Rebuilding has been tested on Linux only, not on Windows.
+Blood is pre-alpha: newer versions may not compile this source unchanged.
